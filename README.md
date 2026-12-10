@@ -1,7 +1,7 @@
 
 # Crypto Realtime Data Platform
 
-> Production-grade real-time crypto streaming pipeline — CoinGecko API → AWS MSK Kafka → Snowflake → dbt → dbt test & validation · Orchestrated by Apache Airflow
+> Real-time crypto streaming pipeline — CoinGecko API → AWS MSK Kafka → Snowflake → dbt → dbt test & validation · Orchestrated by Apache Airflow
 
 ![Python](https://img.shields.io/badge/python-3670A0?style=for-the-badge&logo=python&logoColor=ffdd54)
 ![Apache Kafka](https://img.shields.io/badge/Apache%20Kafka-000?style=for-the-badge&logo=apachekafka)
@@ -15,9 +15,9 @@
 
 ## Overview
 
-A production-grade, end-to-end real-time data engineering pipeline that ingests live cryptocurrency market data from the CoinGecko API, streams it through Apache Kafka on AWS MSK, lands it in Snowflake, transforms it through a layered dbt architecture, and validates data quality with dbt  — all orchestrated by Apache Airflow.
+An end-to-end real-time data engineering pipeline that ingests live cryptocurrency market data from the CoinGecko API, streams it through Apache Kafka on AWS MSK, lands it in Snowflake, transforms it through a layered dbt architecture, and validates data quality with dbt  — all orchestrated by Apache Airflow.
 
-Built to demonstrate real-world data engineering patterns used at financial data companies — event streaming, incremental transformations, SCD snapshots, data quality gates, and CI/CD.
+Built to demonstrate real-world data engineering patterns used at financial data companies — event streaming, incremental transformations, SCD snapshots, and dbt data tests.
 
 ---
 
@@ -53,13 +53,11 @@ dbt — 5 models across 3 layers
   · Marts      → daily OHLC + BI-ready performance summary
   · Snapshots  → track price changes over time (SCD Type 2)
         ↓
-Great Expectations
-  · Data quality gates at RAW, STAGING, and MART layers
-  · Schema enforcement, null checks, range validation
-  · Pipeline fails and alerts if expectations not met
+dbt data tests
+  · Nullability, accepted symbols, and uniqueness checks
         ↓
 Apache Airflow
-  · Orchestrates full pipeline on 5-minute schedule
+  · Checks for new Snowflake rows every five minutes and orchestrates dbt
   · BranchOperator skips dbt if no new data 
 ```
 
@@ -78,7 +76,6 @@ Click Here to Get Architecture Visual: [Architecture](https://app.affine.pro/wor
 | Data Quality | DBT |
 | Orchestration | Apache Airflow 2.9.1 |
 | Cloud | AWS (Lambda, MSK, EC2, Secrets Manager, EventBridge, CloudWatch) |
-| IaC / DevOps | GitHub Actions CI/CD |
 | Auth | RSA Key Pair JWT (Snowflake REST API) |
 
 ---
@@ -90,9 +87,9 @@ crypto-realtime-data-platform/
 │
 ├── lambda/
 │   ├── producer/
-│   │   └── lambda_function.py        # CoinGecko → Kafka producer
+│   │   └── lambda-kafka-producer.py        # CoinGecko → Kafka producer
 │   └── consumer/
-│       └── lambda_function.py        # Kafka → Snowflake consumer (JWT auth)
+│       └── lambda-kafka-consumer.py        # Kafka → Snowflake consumer (JWT auth)
 │
 ├── dbt/
 │   └── crypto_pipeline/
@@ -109,14 +106,14 @@ crypto-realtime-data-platform/
 │       │       ├── mart_crypto_daily_ohlc.sql
 │       │       └── mart_coin_performance_summary.sql
 │       └── snapshots/
-│           └── snap_crypto_prices.sql
+│           └── snapshot_crypto_prices.sql
 │
 ├── airflow/
 │   └── dags/
 │       └── crypto_pipeline_dag.py    # Full orchestration DAG
 │
 ├── docs/
-│   └── architecture.png              # Architecture diagram
+│   └── architecture                  # Architecture placeholder
 │
 └── README.md
 ```
@@ -150,10 +147,10 @@ mart_crypto_daily_ohlc         mart_coin_performance_summary
 Decouples the producer from all consumers. If Snowflake is slow or down, messages are safely buffered in Kafka for up to 7 days. New consumers (ML model, S3 archive, alerts) can be added without touching the producer.
 
 ### Why VARIANT column in Snowflake RAW layer?
-Stores the full raw JSON payload without schema enforcement at ingestion time. No data is ever lost at the landing layer — dbt handles flattening and typing in the staging layer. This is the standard pattern for raw landing zones.
+Stores the full raw JSON payload without schema enforcement at ingestion time. The raw payload remains available for downstream modeling — dbt handles flattening and typing in the staging layer. This is the standard pattern for raw landing zones.
 
 ### Why RSA Key Pair JWT auth instead of password?
-Private key never leaves AWS Secrets Manager. No password transmitted over the network. Industry standard for service-to-service authentication. Rotatable without code changes.
+The consumer retrieves its signing key from AWS Secrets Manager. No password transmitted over the network. Industry standard for service-to-service authentication. Rotatable without code changes.
 
 ### Why incremental models in dbt?
 New crypto data arrives every 5 minutes — reprocessing the full historical table on every run is wasteful. Incremental models only process new records since the last run, reducing compute cost and run time significantly.
@@ -165,7 +162,7 @@ Tracks how coin prices, market dominance, and ATH distances change over time. Wi
 MSK is not publicly accessible — it runs inside a VPC. Lambda must be in the same VPC to reach MSK. NAT Gateway provides outbound internet access for CoinGecko API calls while keeping Lambda private.
 
 ### Why principle of least privilege for Snowflake?
-`CRYPTO_PIPELINE_ROLE` has only the exact permissions needed — INSERT/SELECT on RAW, SELECT on other schemas. No ACCOUNTADMIN in application code. If credentials are compromised, blast radius is minimal.
+Use a dedicated role for application access. The example setup grants broad permissions for bootstrapping. Review and narrow those grants for your deployment.
 
 ---
 
@@ -255,57 +252,25 @@ Security group: inbound TCP 9092 from self (Lambda ↔ MSK)
 
 ---
 
-## Running Locally
+## Run the dbt layer
 
-### Prerequisites
-```bash
-python 3.11+
-dbt-snowflake
-apache-airflow==2.9.1
-```
+Use Python 3.11 with `dbt-snowflake` installed. Configure a Snowflake dbt profile named `crypto_pipeline` with access to read `CRYPTO_DB.RAW.CRYPTO_PRICES_RAW` and build the target relations. Load representative CoinGecko JSON records into that raw table before building models. This workflow can run independently of AWS and Airflow.
 
-### dbt setup
 ```bash
 cd dbt/crypto_pipeline
-pip install dbt-snowflake
-dbt debug          # test Snowflake connection
-dbt run            # run all 5 models
-dbt test           # run 12 data tests
-dbt snapshot       # run SCD Type 2 snapshot
-dbt docs generate  # generate lineage docs
-dbt docs serve     # open at localhost:8080
+dbt debug
+dbt run
+dbt snapshot
+dbt test
 ```
 
-### Airflow setup
-```bash
-export AIRFLOW_HOME=~/airflow
-airflow db init
-airflow users create --username admin --role Admin --email you@email.com --password yourpassword
-airflow scheduler &
-airflow webserver --port 8080 &
-# open localhost:8080
-```
+Check that `stg_crypto_prices` contains typed records and that `mart_coin_performance_summary` has one row per coin. Run `dbt docs generate` to build the lineage documentation.
 
----
+## Validation and deployment status
 
-## Data Quality — Great Expectations
+The [dbt test definitions](dbt/crypto_pipeline/models/staging/schema.yml) include nullability, accepted symbols, and uniqueness. The [committed test result](dbt/crypto_pipeline/target/run_results.json) records 11 passes and one failed accepted-symbol check. Inspect the failing values when validating a new run.
 
-Expectation suites validate data at 3 pipeline stages:
-
-| Layer | Expectations |
-|---|---|
-| RAW | No nulls in COIN_ID · INGESTED_AT not null · SOURCE = 'coingecko' |
-| STAGING | current_price_usd > 0 · price_change_pct_24h between -100 and 100 · 5 distinct coins |
-| MARTS | coin_id unique · market_dominance_pct between 0 and 100 · no nulls in key columns |
-
----
-
-## CI/CD
-
-GitHub Actions workflow runs on every push:
-1. `dbt compile` — validates all SQL
-2. `dbt test` — runs all 12 data tests against Snowflake
-3. Fails the PR if any test fails
+The Airflow Great Expectations task is a placeholder. Run dbt tests manually or through the configured DAG. For a full cloud run, provision MSK and the two Lambda functions, configure `MSK_BOOTSTRAP_SERVERS` and `SECRET_NAME`, and replace the DAG's placeholder dbt paths with paths from your Airflow environment.
 
 ---
 
